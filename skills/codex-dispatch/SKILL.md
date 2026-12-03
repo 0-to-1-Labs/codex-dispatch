@@ -1,7 +1,7 @@
 ---
 name: codex
-description: Dispatch a prompt to OpenAI Codex (GPT-6 sol/astra/luna) and get a synthesized answer back, like delegating to a subagent. Read-only by default; write mode only when the user asks for edits.
-argument-hint: "[rw] [sol|astra|luna] <prompt>"
+description: Dispatch a prompt to OpenAI Codex (GPT-6.2 sol/astra, GPT-6.1 terra, GPT-6 luna) and get a synthesized answer back, like delegating to a subagent. Read-only by default; write mode only when the user asks for edits.
+argument-hint: "[rw] [sol|astra|luna|terra] <prompt>"
 disable-model-invocation: true
 allowed-tools:
   - Bash(${CLAUDE_PLUGIN_ROOT}/skills/codex-dispatch/dispatch.sh *)
@@ -16,14 +16,15 @@ Raw request from the user: **$ARGUMENTS**
 
 1. **Parse leading modifiers, then the prompt.** Inspect the first one or two whitespace-delimited tokens of the request. In any order:
    - A token that is `rw`, `write`, or `--rw` sets **write mode** (Codex may edit files under the current directory).
-   - A token that is `sol`, `astra`, or `luna` sets the model variant.
+   - A token that is `sol`, `astra`, `luna`, or `terra` sets the model variant.
    - Everything after the recognized modifier token(s) is the prompt.
    - Defaults if a modifier is absent: variant `sol`, and **read-only** (Codex can inspect files but cannot modify them).
 
    Variants:
-   - `sol` — `gpt-6.1-sol`: Codex's default; near-Astra quality at a lower cost. Use it unless the user asks otherwise.
-   - `astra` — `gpt-6-astra`: most capable and most expensive (5x the price of `sol`). Hard analysis, thorny bugs, architecture.
-   - `luna` — `gpt-6-luna`: fastest and cheapest. Easy, well-scoped tasks.
+   - `sol` — `gpt-6.2-sol`: OpenAI's "go-to model for everyday work" and Codex's default. Use it unless the user asks otherwise.
+   - `astra` — `gpt-6.2-astra`: "most capable model for your hardest projects" (4x the price of `sol`). Hard analysis, thorny bugs, architecture.
+   - `luna` — `gpt-6-luna`: "most efficient model for focused, high-volume tasks". Easy, well-scoped tasks.
+   - `terra` — `gpt-6.1-terra`: "fast, efficient model for visual reasoning, precise computer use, and clear, natural writing". Screenshots, UI work, prose.
 
    **Write mode is opt-in.** Use `--rw` only when the user asked, in this conversation, for Codex to edit or produce files. A request for an opinion, a review, or an explanation is read-only. If the task looks like it needs edits and the user did not ask for them, run read-only and say so. Never set `CODEX_SANDBOX` yourself.
 
@@ -54,9 +55,9 @@ Raw request from the user: **$ARGUMENTS**
    - The list of changed files from step 5, if any.
    - The `CODEX_RAW_LOG` path for full detail.
 
-If the helper exits non-zero, it prints the last lines of the log. Show the user that tail and the exit status instead of a synthesis. `CODEX_EXIT=124` means the helper's timeout fired; `127` means the `codex` CLI is missing.
+If the helper exits non-zero, it prints the last lines of the log. Show the user that tail and the exit status instead of a synthesis. `CODEX_EXIT=124` means the helper's timeout fired; `127` means the `codex` CLI is missing. A preflight failure (CLI too old, not authenticated) exits `2` with one `error:` line and no log; show that line to the user.
 
 ## Notes
 
-- The helper needs the `codex` CLI installed and logged in (`codex login`). It checks both before it runs.
+- The helper needs the `codex` CLI **0.171.0 or later** and an authenticated session: either `codex login` or `CODEX_API_KEY` in the environment. It checks all three before it runs and tells the user to run `codex update` when the CLI is too old.
 - Logs can contain file contents Codex read. They are created with mode 600 and are not deleted.
