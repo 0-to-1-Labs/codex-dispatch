@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # codex-dispatch: route a prompt to an OpenAI Codex GPT-6 variant and capture output.
 #
-# Usage:  dispatch.sh [options] <sol|astra|luna> [prompt...]
-#    or:  dispatch.sh [options] <sol|astra|luna> <<'CODEX_PROMPT'
+# Usage:  dispatch.sh [options] <sol|astra|luna|terra> [prompt...]
+#    or:  dispatch.sh [options] <sol|astra|luna|terra> <<'CODEX_PROMPT'
 #         <prompt, any characters, many lines>
 #         CODEX_PROMPT
-#    or:  dispatch.sh [options] --prompt-file <path> <sol|astra|luna>
+#    or:  dispatch.sh [options] --prompt-file <path> <sol|astra|luna|terra>
 #
-# Variants (model ids from the Codex catalog):
-#   sol    gpt-6.1-sol   Codex's default; near-Astra quality at lower cost. Default here.
-#   astra  gpt-6-astra   most capable and most expensive; hard analysis, architecture
-#   luna   gpt-6-luna    fastest and cheapest; easy, well-scoped tasks
+# Variants (model ids and tier wording from the OpenAI catalog, 2026-12):
+#   sol    gpt-6.2-sol    go-to model for everyday work; Codex's default. Default here.
+#   astra  gpt-6.2-astra  most capable model for the hardest projects; 4x the price of sol
+#   luna   gpt-6-luna     most efficient model for focused, high-volume tasks
+#   terra  gpt-6.1-terra  fast, efficient model for visual reasoning, computer use, writing
+#
+# Requires Codex CLI 0.171.0 or later (the first release with gpt-6.2-sol in its catalog).
 #
 # Options (each has an env var fallback; the flag wins):
 #   --rw                  workspace-write sandbox: Codex may edit files under $PWD
@@ -35,8 +38,8 @@ set -uo pipefail
 umask 077
 
 usage() {
-  echo "Usage: dispatch.sh [--rw] [--dir <path>] [--timeout <s>] [--model <id>] [--effort <level>] [--prompt-file <path>] <sol|astra|luna> [prompt...]" >&2
-  echo "   or: dispatch.sh [options] <sol|astra|luna> <<'CODEX_PROMPT' ... CODEX_PROMPT" >&2
+  echo "Usage: dispatch.sh [--rw] [--dir <path>] [--timeout <s>] [--model <id>] [--effort <level>] [--prompt-file <path>] <sol|astra|luna|terra> [prompt...]" >&2
+  echo "   or: dispatch.sh [options] <sol|astra|luna|terra> <<'CODEX_PROMPT' ... CODEX_PROMPT" >&2
   exit 2
 }
 die() { echo "error: $1" >&2; exit "${2:-2}"; }
@@ -65,15 +68,16 @@ done
 # Variant: required unless --model is set, in which case it is optional.
 variant=""
 case "${1:-}" in
-  sol|astra|luna) variant="$1"; shift ;;
+  sol|astra|luna|terra) variant="$1"; shift ;;
 esac
 [ "${1:-}" = "--" ] && shift
 if [ -z "$model" ]; then
-  [ -n "$variant" ] || { [ $# -gt 0 ] && die "unknown variant '$1' (expected sol|astra|luna)"; usage; }
+  [ -n "$variant" ] || { [ $# -gt 0 ] && die "unknown variant '$1' (expected sol|astra|luna|terra)"; usage; }
   case "$variant" in
-    sol)   model="gpt-6.1-sol" ;;
-    astra) model="gpt-6-astra" ;;
+    sol)   model="gpt-6.2-sol" ;;
+    astra) model="gpt-6.2-astra" ;;
     luna)  model="gpt-6-luna" ;;
+    terra) model="gpt-6.1-terra" ;;
   esac
 fi
 label="${variant:-custom}"
@@ -113,9 +117,36 @@ case "$sandbox" in
   *) die "unknown CODEX_SANDBOX '$sandbox' (expected read-only|workspace-write)" ;;
 esac
 
-# Preflight: codex present and logged in.
+# Preflight 1: codex present and new enough. 0.171.0 is the first release whose
+# catalog has gpt-6.2-sol; older CLIs reject the default model.
+min_version="0.171.0"
 command -v codex >/dev/null 2>&1 || die "codex CLI not found on PATH; install it and run 'codex login'" 127
-codex login status >/dev/null 2>&1 || die "codex is not logged in; run 'codex login'"
+version_line="$(codex --version 2>/dev/null | head -n 1)"
+installed=""
+if [[ "$version_line" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+  installed="${BASH_REMATCH[0]}"
+  have_major="${BASH_REMATCH[1]}"; have_minor="${BASH_REMATCH[2]}"; have_patch="${BASH_REMATCH[3]}"
+fi
+if [ -z "$installed" ]; then
+  echo "[codex-dispatch] WARNING: cannot parse 'codex --version' output '$version_line'; need $min_version or later" >&2
+else
+  IFS=. read -r min_major min_minor min_patch <<<"$min_version"
+  if [ "$have_major" -lt "$min_major" ] \
+    || { [ "$have_major" -eq "$min_major" ] && [ "$have_minor" -lt "$min_minor" ]; } \
+    || { [ "$have_major" -eq "$min_major" ] && [ "$have_minor" -eq "$min_minor" ] && [ "$have_patch" -lt "$min_patch" ]; }; then
+    die "codex CLI $installed is too old; codex-dispatch needs $min_version or later. Run 'codex update' (or reinstall the codex CLI)."
+  fi
+fi
+
+# Preflight 2: authenticated. Either a saved login (codex login: OAuth or
+# --with-api-key) or CODEX_API_KEY for this run. The key is never printed.
+if [ -n "${CODEX_API_KEY:-}" ]; then
+  auth="api-key"
+elif codex login status >/dev/null 2>&1; then
+  auth="login"
+else
+  die "codex is not authenticated; run 'codex login' (or set CODEX_API_KEY for this run)"
+fi
 
 # Outside a git repo: allow read-only runs; refuse writes (nothing to revert to).
 extra=()
@@ -139,7 +170,7 @@ raw="$base.log"
 final="$base.md"
 marker="$base.timeout"
 
-echo "[codex-dispatch] model=$model sandbox=$sandbox cwd=$PWD timeout=${timeout}s effort=${effort:-default}" >&2
+echo "[codex-dispatch] model=$model sandbox=$sandbox auth=$auth codex=${installed:-unknown} cwd=$PWD timeout=${timeout}s effort=${effort:-default}" >&2
 [ "$sandbox" = read-only ] || echo "[codex-dispatch] WRITE MODE: Codex may edit files under $PWD" >&2
 echo "CODEX_RAW_LOG=$raw" >&2
 echo "CODEX_FINAL_MSG=$final" >&2
