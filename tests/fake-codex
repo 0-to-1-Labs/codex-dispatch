@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fake `codex` CLI for tests/run.sh. Never calls OpenAI.
+# Knobs (env):
+#   FAKE_CODEX_VERSION   what `codex --version` prints after "codex-cli " (default 0.173.0)
+#   FAKE_CODEX_LOGGED_IN 1 = `codex login status` exits 0 (default 1)
+#   FAKE_CODEX_EXIT      exit status of `codex exec` (default 0)
+#   FAKE_CODEX_SLEEP     seconds `codex exec` sleeps before exiting (default 0)
+#   FAKE_CODEX_ARGS      file that receives the `codex exec` argv, one per line
+set -u
+case "${1:-}" in
+  --version|-V) echo "codex-cli ${FAKE_CODEX_VERSION:-0.173.0}"; exit 0 ;;
+  login)
+    [ "${2:-}" = status ] || { echo "fake: unexpected login subcommand" >&2; exit 2; }
+    [ "${FAKE_CODEX_LOGGED_IN:-1}" = 1 ] && { echo "Logged in using ChatGPT"; exit 0; }
+    echo "Not logged in" >&2; exit 1 ;;
+  exec) shift ;;
+  *) echo "fake: unexpected argv: $*" >&2; exit 2 ;;
+esac
+if [ -n "${FAKE_CODEX_ARGS:-}" ]; then printf '%s\n' "$@" > "$FAKE_CODEX_ARGS"; fi
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+echo "fake codex trace: prompt=$*"
+if [ "${FAKE_CODEX_SLEEP:-0}" -gt 0 ]; then sleep "$FAKE_CODEX_SLEEP"; fi
+[ -n "$out" ] && echo "fake final answer" > "$out"
+exit "${FAKE_CODEX_EXIT:-0}"
