@@ -1,6 +1,6 @@
 # codex-dispatch
 
-Route a prompt to **OpenAI Codex (GPT-6 `sol` / `astra` / `luna`)** from Claude Code and get a **synthesized** answer back — like delegating to a subagent. The Claude main agent dispatches a self-contained task, Codex runs it, and Claude digests the result into a concise synthesis with its own judgment layered on top.
+Route a prompt to **OpenAI Codex (GPT-6.2 `sol` / `astra`, GPT-6.1 `terra`, GPT-6 `luna`)** from Claude Code and get a **synthesized** answer back — like delegating to a subagent. The Claude main agent dispatches a self-contained task, Codex runs it, and Claude digests the result into a concise synthesis with its own judgment layered on top.
 
 Codex runs **read-only** unless you ask for edits. Only a typed `/codex` starts a run; Claude never dispatches on its own.
 
@@ -11,13 +11,20 @@ Codex runs **read-only** unless you ask for edits. Only a typed `/codex` starts 
 /plugin install codex-dispatch@0-to-1-labs
 ```
 
-Requires the [`codex`](https://github.com/openai/codex) CLI installed and authenticated:
+Requires the [`codex`](https://github.com/openai/codex) CLI **0.171.0 or later**. That release (2026-11-20) added `gpt-6.2-sol` and `gpt-6.2-astra` to the bundled catalog and made Sol the default. The helper checks `codex --version` at startup and stops with a message that names the installed and required versions. To upgrade:
 
 ```
-codex login
+codex update
 ```
 
-Codex CLI **0.159.1 or later** is recommended. That release added `gpt-6.1-sol` to the bundled catalog. On an older CLI, pass a model your CLI knows with `CODEX_MODEL` (see Configuration).
+### Authentication
+
+The helper accepts either of these, and never prints a key:
+
+- **Signed in:** `codex login` (OAuth in a browser; `codex login --device-auth` is the beta for headless machines).
+- **API key:** `CODEX_API_KEY` set in the environment for the run, or a saved key via `printenv OPENAI_API_KEY | codex login --with-api-key`.
+
+OpenAI recommends API keys for CI and other automation. OpenAI also says not to set `OPENAI_API_KEY` or `CODEX_API_KEY` as a job-level variable in a workflow that runs repository code; set it only for the Codex invocation. See [Codex authentication](https://learn.chatgpt.com/codex/auth) and [non-interactive mode](https://learn.chatgpt.com/codex/non-interactive-mode).
 
 ## Keep the plugin updated
 
@@ -39,25 +46,35 @@ claude plugin update codex-dispatch@0-to-1-labs
 ## Usage
 
 ```
-/codex <prompt>                      # gpt-6.1-sol, read-only
+/codex <prompt>                      # gpt-6.2-sol, read-only
 /codex luna <prompt>                 # pick a variant
 /codex astra <prompt>                # most capable — hard bugs, architecture
+/codex terra <prompt>                # visual reasoning, computer use, writing
 /codex rw <prompt>                   # write mode — Codex may edit files in your repo
 /codex rw astra <prompt>             # modifiers combine, in any order
 ```
 
 ### Variants
 
-| Variant | Model id      | Use for                                                        |
-|---------|---------------|----------------------------------------------------------------|
-| `sol`   | `gpt-6.1-sol` | Default. Codex's own default; near-Astra quality at lower cost |
-| `astra` | `gpt-6-astra` | Most capable, most expensive — hard analysis, architecture     |
-| `luna`  | `gpt-6-luna`  | Fastest and cheapest — easy, well-scoped tasks                 |
+Tier wording and prices (per 1M tokens, in / out, Standard tier) are OpenAI's own, from the [model](https://developers.openai.com/api/docs/models) and [pricing](https://developers.openai.com/api/docs/pricing) pages on 2026-12-02.
+
+| Variant | Model id        | Price      | OpenAI's description                                                                     |
+|---------|-----------------|------------|------------------------------------------------------------------------------------------|
+| `sol`   | `gpt-6.2-sol`   | $2 / $10   | Default. "Our go-to model for everyday work, from coding to powering agents at scale."     |
+| `astra` | `gpt-6.2-astra` | $8 / $40   | "Our most capable model for your hardest projects, from start to finish."                 |
+| `luna`  | `gpt-6-luna`    | $0.10 / $0.50 | "Our most efficient model for focused, high-volume tasks."                             |
+| `terra` | `gpt-6.1-terra` | $1 / $5    | "A fast, efficient model for visual reasoning, precise computer use, and clear, natural writing." |
+
+`terra` is a new tier in 2.1.0. A `terra` variant existed before 2.0.0 with a different meaning (a GPT-5.6 tier) and was removed in 2.0.0; do not read old notes about it as a guide to this one.
+
+`gpt-6.1-sol` and `gpt-6-astra` still work and have no deprecation date, but they are one generation behind. Use `--model` or `CODEX_MODEL` to reach them or any other id.
 
 ### Modes
 
 - **Default (read-only):** Codex inspects files but only returns advice. Nothing is modified.
 - **`rw` / `write`:** Codex runs in your current directory and can read *and modify* files. Claude uses it only when you ask for edits. Write mode needs a git repository, so changes can be reverted. After the run Claude lists every changed file and flags edits to `CLAUDE.md`, `.claude/`, hooks, or settings.
+
+Since Codex CLI 0.169.0, `codex exec` keeps project configuration (`.codex/config.toml`) and project-defined MCP servers disabled in a directory you have not trusted, even with `--sandbox workspace-write`. Project MCP servers can run commands outside the sandbox, so this is a safety default. The helper does not pass `--trust`. If a run needs the project's own config or MCP servers, trust the directory yourself first: open `codex` there once and accept the prompt, or run `codex exec --trust` by hand.
 
 ## How it works
 
@@ -80,6 +97,7 @@ Claude's Bash tool stops a foreground command after 2 minutes by default and 10 
 | Flag                   | Env var              | Meaning                                                          |
 |------------------------|----------------------|------------------------------------------------------------------|
 | `--rw`                 | `CODEX_SANDBOX=workspace-write` | Let Codex edit files. Default sandbox is `read-only`. |
+|                        | `CODEX_API_KEY`      | Authenticate this run with an API key instead of a saved `codex login`     |
 | `--dir <path>`         | `CODEX_DISPATCH_DIR` | Where the log and final message go (default `$TMPDIR/codex-dispatch`) |
 | `--timeout <seconds>`  | `CODEX_TIMEOUT`      | Kill Codex after this long; exit 124. `0` = no limit             |
 | `--model <id>`         | `CODEX_MODEL`        | Exact model id; bypasses the variant map                         |
@@ -91,6 +109,16 @@ Claude's Bash tool stops a foreground command after 2 minutes by default and 10 
 Logs can contain the contents of files Codex read. They are written with mode `600` and are not deleted; clear the output directory when you are done.
 
 If OpenAI renames a variant, edit the `case` map in `skills/codex-dispatch/dispatch.sh`, or set `CODEX_MODEL` until the plugin is updated.
+
+## Changes in 2.1.0
+
+- **Models moved to the GPT-6.2 generation.** `sol` → `gpt-6.2-sol` (Codex's default since CLI 0.171.0), `astra` → `gpt-6.2-astra`. `luna` stays `gpt-6-luna`. The old ids `gpt-6.1-sol` and `gpt-6-astra` still work via `--model` / `CODEX_MODEL`.
+- **New `terra` variant** → `gpt-6.1-terra` for visual reasoning, computer use, and writing. Unrelated to the pre-2.0.0 `terra`.
+- **Codex CLI 0.171.0 or later is required.** The helper checks `codex --version` and exits with the installed and required versions and a `codex update` hint.
+- **API-key auth.** The preflight accepts `CODEX_API_KEY` in the environment as an alternative to `codex login`. The key is never printed.
+- Tier descriptions and prices in the docs are OpenAI's own wording.
+- Documented the 0.169.0 behavior: project config and MCP servers stay off in untrusted directories; `--trust` saves trust.
+- Added a shim-based test suite (`tests/run.sh`) that runs with a fake `codex` on PATH.
 
 ## Changes in 2.0.0
 
